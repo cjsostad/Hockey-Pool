@@ -8,9 +8,10 @@ import os
 # Configuration
 API_URL = "https://lscluster.hockeytech.com/feed/index.php"
 CLIENT_CODE = "pwhl"
-ACCESS_KEY = "446521baf8c38984" # Found via inspection
+ACCESS_KEY = "446521baf8c38984"
 SEASON_ID = "8" # Current season
-EXCEL_FILE = 'all_players.xlsx'
+# EXCEL_FILE = 'all_players.xlsx'
+EXCEL_FILE = 'teams.xlsx'
 
 def fetch_pwhl_stats(position):
     """
@@ -48,13 +49,10 @@ def fetch_pwhl_stats(position):
         try:
             data = json.loads(content)
         except json.JSONDecodeError:
-            # Sometimes simpler endpoints return simple JSON.
             data = response.json()
             
         stats_map = {}
         
-        # Parse the nested structure
-        # Expected: [{"sections": [{"data": [ { "row": {...} } ] }] }]
         if isinstance(data, list) and len(data) > 0:
             sections = data[0].get('sections', [])
             for section in sections:
@@ -62,8 +60,6 @@ def fetch_pwhl_stats(position):
                 for entry in rows:
                     row_data = entry.get('row', {})
                     name = row_data.get('name', '').strip()
-                    # Normalize name? (e.g. "Jane Doe" vs "Jane Doe ")
-                    # Use lower case for key matching to be safe
                     if name:
                         stats_map[name.lower()] = row_data
                         
@@ -74,53 +70,32 @@ def fetch_pwhl_stats(position):
         print(f"Error fetching {position}: {e}")
         return {}
 
-def update_spreadsheet():
-    # 1. Fetch Stats
-    skaters_stats = fetch_pwhl_stats('skaters')
-    goalies_stats = fetch_pwhl_stats('goalies')
-    
-    # 2. Load Excel
-    if not os.path.exists(EXCEL_FILE):
-        print(f"File {EXCEL_FILE} not found!")
-        return
-
-    print(f"Reading {EXCEL_FILE}...")
-    try:
-        df = pd.read_excel(EXCEL_FILE)
-    except PermissionError:
-        print(f"Error: Permission denied. Please close {EXCEL_FILE} and try again.")
-        return
-
-    # 3. Update Data
-    # Column map based on inspection:
-    # 'Player ', 'Goals', 'Assists', 'Powerplay Points ', 'Hits ', 'Shots on Goal ', 'Penalty Minutes ', 'Save %', 'Goals Against Average'
+def update_sheet(df, skaters_stats, goalies_stats, sheet_name):
+    print(f"  Updating sheet: {sheet_name}...")
+    updated_count = 0
     
     # helper to clean column access
     def set_val(index, col_name, value):
-        if col_name in df.columns:
-            df.at[index, col_name] = value
+        # Case insensitive column matching
+        target_col = None
+        for c in df.columns:
+            if str(c).strip().lower() == col_name.strip().lower():
+                target_col = c
+                break
+        
+        if target_col:
+            df.at[index, target_col] = value
         else:
-            # Try with stripped or spaces
-            found = False
-            for c in df.columns:
-                if c.strip() == col_name.strip():
-                    df.at[index, c] = value
-                    found = True
-                    break
-            if not found:
-                print(f"Warning: Column '{col_name}' not found.")
+            # print(f"    Warning: Column '{col_name}' not found in {sheet_name}.")
+            pass
 
-    updated_count = 0
-    
     for index, row in df.iterrows():
-        player_name_raw = row.get('Player ') # Note the space
-        # Fallback if specific column access fails
-        if pd.isna(player_name_raw):
-            # Try finding 'Player' column
-            for c in df.columns:
-                if 'Player' in c:
-                    player_name_raw = row[c]
-                    break
+        # Find Player Column
+        player_name_raw = None
+        for c in df.columns:
+            if 'player' in str(c).lower():
+                player_name_raw = row[c]
+                break
         
         if pd.isna(player_name_raw):
              continue
@@ -147,15 +122,15 @@ def update_spreadsheet():
                     pp_assists = int(stats.get('power_play_assists', 0))
                     pp_points = pp_goals + pp_assists
                     hits = int(stats.get('hits', 0))
-                    shots = int(stats.get('shots', 0)) # 'shots' matches 'Shots on Goal'
+                    shots = int(stats.get('shots', 0)) 
                     pim = int(stats.get('penalty_minutes', 0))
 
                     set_val(index, 'Goals', goals)
                     set_val(index, 'Assists', assists)
-                    set_val(index, 'Powerplay Points ', pp_points)
-                    set_val(index, 'Hits ', hits)
-                    set_val(index, 'Shots on Goal ', shots)
-                    set_val(index, 'Penalty Minutes ', pim)
+                    set_val(index, 'Powerplay Points', pp_points) # fuzzy match handles space
+                    set_val(index, 'Hits', hits)
+                    set_val(index, 'Shots on Goal', shots)
+                    set_val(index, 'Penalty Minutes', pim)
                 else:
                     # Goalie Stats
                     svp = float(stats.get('save_percentage', 0.0))
@@ -168,17 +143,163 @@ def update_spreadsheet():
             except ValueError as e:
                 print(f"Error parsing stats for {player_name}: {e}")
 
-        else:
-            print(f"Player not found online: {player_name}")
+    print(f"  Updated {updated_count} players in {sheet_name}.")
+    return df
 
-    # 4. Save
-    print(f"Updated {updated_count} players.")
+def update_spreadsheet():
+    # 1. Fetch Stats
+    skaters_stats = fetch_pwhl_stats('skaters')
+    goalies_stats = fetch_pwhl_stats('goalies')
+    
+    # 2. Load Excel
+    if not os.path.exists(EXCEL_FILE):
+        print(f"File {EXCEL_FILE} not found!")
+        return
+
+    print(f"Reading {EXCEL_FILE}...")
+    try:
+        # Read all sheets into memory
+        sheets_data = {}
+        with pd.ExcelFile(EXCEL_FILE) as xls:
+            all_sheet_names = xls.sheet_names
+            for sheet_name in all_sheet_names:
+                print(f"Reading sheet: {sheet_name}")
+                sheets_data[sheet_name] = pd.read_excel(xls, sheet_name=sheet_name)
+    except Exception as e:
+        print(f"Error reading file: {e}")
+        return
+
+    # 3. Update Data in Memory
+    updated_sheets = {}
+    
+    # Storage for totals: { 'Sheet (Stafford)': { 'Goals': 10, ... } }
+    sheet_totals = {}
+    
+    for sheet_name, df in sheets_data.items():
+        if sheet_name == 'AutoTeamSummaries' or sheet_name.strip() == 'Team Summaries':
+            # Don't update player stats in the summary sheets
+            updated_sheets[sheet_name] = df
+            continue
+            
+        try:
+            df_updated = update_sheet(df, skaters_stats, goalies_stats, sheet_name)
+            updated_sheets[sheet_name] = df_updated
+            
+            # Calculate Totals
+            totals = {}
+            cols_to_sum = ['Goals', 'Assists', 'Powerplay Points', 'Hits', 'Shots on Goal', 'Penalty Minutes', 'Save %', 'Goals Against Average']
+            
+            for col in cols_to_sum:
+                # Find matching col in df
+                target_col = None
+                for c in df_updated.columns:
+                    if str(c).strip().lower() == col.strip().lower():
+                        target_col = c
+                        break
+                
+                if target_col:
+                    # Sum, treating parts as numeric, coercing errors to 0
+                    totals[col] = pd.to_numeric(df_updated[target_col], errors='coerce').sum()
+                else:
+                    totals[col] = 0
+            
+            sheet_totals[sheet_name] = totals
+            
+        except Exception as e:
+            print(f"Error updating sheet {sheet_name}: {e}")
+            updated_sheets[sheet_name] = df 
+
+    # 4. Update AutoTeamSummaries
+    if 'AutoTeamSummaries' in updated_sheets:
+        print("Updating AutoTeamSummaries...")
+        summary_df = updated_sheets['AutoTeamSummaries']
+        
+        # Reload with header=2 to get correct columns (Row 3 is header)
+        # But we already read it with default header (0). 
+        # Inspecting previous output: Row 3 starts "Stafford", Row 2 is "Team Name".
+        # So header is actually row 2 (index 2).
+        
+        # To be safe, let's re-read the summary sheet correctly from the file variable if possible, 
+        # or just manipulate the current df.
+        # Since we have `xls` context closed, we have the df read with default header (0).
+        # Row 2 contains the actual headers.
+        
+        # Let's find the header row index
+        header_row_idx = None
+        for i, row in summary_df.iterrows():
+            # Check for "Team Name"
+            if row.astype(str).str.contains("Team Name", case=False).any():
+                header_row_idx = i
+                break
+        
+        if header_row_idx is not None:
+             # Create a new df using this row as header
+             new_header = summary_df.iloc[header_row_idx]
+             # Clean header: remove nan, strip
+             new_header = [str(val).strip() if pd.notna(val) else f"Unnamed_{j}" for j, val in enumerate(new_header)]
+             
+             # Slice data
+             data_df = summary_df.iloc[header_row_idx + 1:].copy()
+             data_df.columns = new_header
+             
+             # Now iterate rows and update
+             # We need to map back to original index in summary_df to update it?
+             # Or just update data_df and reconstruct summary_df?
+             # Reconstructing might lose top rows.
+             # Better: Update using .at on original summary_df using column offsets.
+             
+             # Map column name to column index (integer)
+             col_map = {}
+             for j, col_name in enumerate(summary_df.iloc[header_row_idx]):
+                 if pd.isna(col_name): continue
+                 col_map[str(col_name).strip()] = j
+                 
+             for idx, row in summary_df.iloc[header_row_idx + 1:].iterrows():
+                 team_name = row.iloc[col_map.get('Team Name', 0)] # Default to col 0
+                 if pd.isna(team_name): continue
+                 team_name = str(team_name).strip()
+                 
+                 # unique 'Points' column is irrelevant as per user req (implicit sum?) 
+                 # User said "total up... and write sum"
+                 
+                 # Find matching sheet
+                 matched_sheet = None
+                 for s_name in sheet_totals.keys():
+                     if team_name.lower() in s_name.lower():
+                         matched_sheet = s_name
+                         break
+                 
+                 if matched_sheet:
+                     totals = sheet_totals[matched_sheet]
+                     print(f"  Matched Summary '{team_name}' to Sheet '{matched_sheet}'")
+                     
+                     for col, val in totals.items():
+                         # Find col index
+                         c_idx = col_map.get(col)
+                         if c_idx is not None:
+                             summary_df.iat[idx, c_idx] = val
+                         else:
+                             # Try fuzzy match
+                             for map_col, map_idx in col_map.items():
+                                 if col.lower() in map_col.lower():
+                                      summary_df.iat[idx, map_idx] = val
+                                      break
+        else:
+             print("Could not find 'Team Name' header in AutoTeamSummaries.")
+             
+        updated_sheets['AutoTeamSummaries'] = summary_df
+
+    # 5. Save All to File
     print(f"Saving to {EXCEL_FILE}...")
     try:
-        df.to_excel(EXCEL_FILE, index=False)
-        print("Done!")
+        with pd.ExcelWriter(EXCEL_FILE, engine='openpyxl', mode='w') as writer:
+            for sheet_name, df in updated_sheets.items():
+                df.to_excel(writer, sheet_name=sheet_name, index=False)
+        print("Done! All sheets updated.")
     except PermissionError:
         print(f"Error: Could not save to {EXCEL_FILE}. Is it open?")
+    except Exception as e:
+        print(f"Error saving file: {e}")
 
 if __name__ == "__main__":
     update_spreadsheet()
