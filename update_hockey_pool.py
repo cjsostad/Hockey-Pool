@@ -11,7 +11,7 @@ CLIENT_CODE = "pwhl"
 ACCESS_KEY = "446521baf8c38984"
 SEASON_ID = "8" # Current season
 # EXCEL_FILE = 'all_players.xlsx'
-EXCEL_FILE = 'teams.xlsx'
+EXCEL_FILE = 'teams_auto_calculated.xlsx'
 
 def fetch_pwhl_stats(position):
     """
@@ -89,6 +89,8 @@ def update_sheet(df, skaters_stats, goalies_stats, sheet_name):
             # print(f"    Warning: Column '{col_name}' not found in {sheet_name}.")
             pass
 
+    missing_players = []
+    
     for index, row in df.iterrows():
         # Find Player Column
         player_name_raw = None
@@ -101,6 +103,7 @@ def update_sheet(df, skaters_stats, goalies_stats, sheet_name):
              continue
 
         player_name = str(player_name_raw).strip()
+        # Basic normalization for matching
         player_key = player_name.lower()
         
         stats = None
@@ -111,6 +114,12 @@ def update_sheet(df, skaters_stats, goalies_stats, sheet_name):
         elif player_key in goalies_stats:
             stats = goalies_stats[player_key]
             is_goalie = True
+        
+        # Fallback: Try decoding/encoding or removing accents if direct match failed?
+        if not stats:
+             # Try simple accent removal or fuzzy check if needed. 
+             # For now, let's just log it.
+             pass
             
         if stats:
             try:
@@ -127,7 +136,7 @@ def update_sheet(df, skaters_stats, goalies_stats, sheet_name):
 
                     set_val(index, 'Goals', goals)
                     set_val(index, 'Assists', assists)
-                    set_val(index, 'Powerplay Points', pp_points) # fuzzy match handles space
+                    set_val(index, 'Powerplay Points', pp_points) 
                     set_val(index, 'Hits', hits)
                     set_val(index, 'Shots on Goal', shots)
                     set_val(index, 'Penalty Minutes', pim)
@@ -142,8 +151,16 @@ def update_sheet(df, skaters_stats, goalies_stats, sheet_name):
                 updated_count += 1
             except ValueError as e:
                 print(f"Error parsing stats for {player_name}: {e}")
+                missing_players.append(f"{player_name} (Error parsing stats)")
+        else:
+             missing_players.append(f"{player_name} (Not found in API)")
 
     print(f"  Updated {updated_count} players in {sheet_name}.")
+    if missing_players:
+        print(f"  Warning: {len(missing_players)} players were NOT updated in {sheet_name}:")
+        for p in missing_players:
+            print(f"    - {p}")
+            
     return df
 
 def update_spreadsheet():
