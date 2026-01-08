@@ -214,15 +214,7 @@ def update_spreadsheet():
         print("Updating AutoTeamSummaries...")
         summary_df = updated_sheets['AutoTeamSummaries']
         
-        # Reload with header=2 to get correct columns (Row 3 is header)
-        # But we already read it with default header (0). 
-        # Inspecting previous output: Row 3 starts "Stafford", Row 2 is "Team Name".
-        # So header is actually row 2 (index 2).
-        
-        # To be safe, let's re-read the summary sheet correctly from the file variable if possible, 
-        # or just manipulate the current df.
-        # Since we have `xls` context closed, we have the df read with default header (0).
-        # Row 2 contains the actual headers.
+   
         
         # Let's find the header row index
         header_row_idx = None
@@ -242,11 +234,8 @@ def update_spreadsheet():
              data_df = summary_df.iloc[header_row_idx + 1:].copy()
              data_df.columns = new_header
              
-             # Now iterate rows and update
-             # We need to map back to original index in summary_df to update it?
-             # Or just update data_df and reconstruct summary_df?
-             # Reconstructing might lose top rows.
-             # Better: Update using .at on original summary_df using column offsets.
+             # iterate rows and update
+
              
              # Map column name to column index (integer)
              col_map = {}
@@ -256,11 +245,10 @@ def update_spreadsheet():
                  
              for idx, row in summary_df.iloc[header_row_idx + 1:].iterrows():
                  team_name = row.iloc[col_map.get('Team Name', 0)] # Default to col 0
-                 if pd.isna(team_name): continue
+                 if pd.isna(team_name) or str(team_name).strip() == 'RANKING': continue
                  team_name = str(team_name).strip()
                  
-                 # unique 'Points' column is irrelevant as per user req (implicit sum?) 
-                 # User said "total up... and write sum"
+
                  
                  # Find matching sheet
                  matched_sheet = None
@@ -271,7 +259,7 @@ def update_spreadsheet():
                  
                  if matched_sheet:
                      totals = sheet_totals[matched_sheet]
-                     print(f"  Matched Summary '{team_name}' to Sheet '{matched_sheet}'")
+                     # print(f"  Matched Summary '{team_name}' to Sheet '{matched_sheet}'")
                      
                      for col, val in totals.items():
                          # Find col index
@@ -284,8 +272,109 @@ def update_spreadsheet():
                                  if col.lower() in map_col.lower():
                                       summary_df.iat[idx, map_idx] = val
                                       break
+        
+        # --- RANKING ---
+        print("Calculating Rankings...")
+        # 1. Identify where Ranking table starts. 
+
+        ranking_header_idx = None
+        for i, row in summary_df.iterrows():
+            if row.astype(str).str.contains("RANKING", case=False).any():
+                # Ranking header (Team Name, Goals, etc) usually follows RANKING label row
+                # Looking at output: Row 14 is "RANKING", Row 15 is "Team Name...".
+                ranking_header_idx = i + 1
+                break
+        
+        if ranking_header_idx is not None:
+             # Map ranking columns
+             rank_col_map = {}
+             for j, col_name in enumerate(summary_df.iloc[ranking_header_idx]):
+                 if pd.isna(col_name): continue
+                 rank_col_map[str(col_name).strip()] = j
+                 
+             # Extract stats for ranking
+            
+             # Create a DF from sheet_totals
+             # { 'SheetName': {'Goals': 10, ...} }
+             stats_df = pd.DataFrame.from_dict(sheet_totals, orient='index')
+             
+             # We need to map 'SheetName' to 'TeamName' as used in the Summary Sheet
+             # Reverse match: Summary Team Name -> Sheet Name
+             # Create a mapping TeamName -> SheetName
+             summary_team_to_sheet = {}
+             # Iterate summary team names from the Top Table
+             for idx, row in summary_df.iloc[header_row_idx + 1:ranking_header_idx-1].iterrows():
+                 team_name = row.iloc[col_map.get('Team Name', 0)]
+                 if pd.isna(team_name): continue
+                 team_name = str(team_name).strip()
+                 
+                 for s_name in sheet_totals.keys():
+                     if team_name.lower() in s_name.lower():
+                         summary_team_to_sheet[team_name] = s_name
+                         break
+             
+             # Calculate Ranks
+             ranks = {} # { TeamName: { Col: Rank } }
+             
+             # Columns to rank
+             cols_to_rank = ['Goals', 'Assists', 'Powerplay Points', 'Hits', 'Shots on Goal', 'Penalty Minutes', 'Save %', 'Goals Against Average']
+             
+             # Prepare valid data for all teams in summary
+             # Create DataFrame specifically for teams listed in summary
+             params_data = []
+             teams_list = list(summary_team_to_sheet.keys())
+             
+             for team in teams_list:
+                 sheet = summary_team_to_sheet[team]
+                 row_data = sheet_totals.get(sheet, {})
+                 row_data['Team Name'] = team
+                 params_data.append(row_data)
+                 
+             rank_calc_df = pd.DataFrame(params_data)
+             
+             if not rank_calc_df.empty:
+                 for col in cols_to_rank:
+                     # Identify actual column name in our totals dict keys (which are clean)
+                     # They match cols_to_rank exactly from previous step
+                     if col not in rank_calc_df.columns:
+                         continue
+                     
+                     ascending = False # Default Descending (High is good)
+                     if 'Goals Against Average' in col:
+                         ascending = True # Low is good
+                     
+                     # Rank
+                     # method='min' means ties get same rank (e.g. 1, 2, 2, 4) or 'dense' (1, 2, 2, 3)?
+                     # Standard sports is min usually (1, 2, 2, 4). Let's use min.
+                     rank_calc_df[f'{col}_Rank'] = rank_calc_df[col].rank(ascending=ascending, method='min')
+                 
+                 # Write Ranks back to Summary DataFrame
+                 # Iterate Ranking Table Rows
+                 for idx, row in summary_df.iloc[ranking_header_idx + 1:].iterrows():
+                     team_name = row.iloc[rank_col_map.get('Team Name', 0)]
+                     if pd.isna(team_name): continue
+                     team_name = str(team_name).strip()
+                     
+                     if team_name in summary_team_to_sheet:
+                         # Get ranks for this team
+                         team_ranks = rank_calc_df[rank_calc_df['Team Name'] == team_name]
+                         if not team_ranks.empty:
+                             for col in cols_to_rank:
+                                 rank_val = team_ranks[f'{col}_Rank'].values[0]
+                                 
+                                 # Find col index in ranking table
+                                 c_idx = rank_col_map.get(col)
+                                 
+                                 if c_idx is not None:
+                                     summary_df.iat[idx, c_idx] = rank_val
+                                 else:
+                                      # Fuzzy match
+                                      for map_col, map_idx in rank_col_map.items():
+                                         if col.lower() in map_col.lower():
+                                              summary_df.iat[idx, map_idx] = rank_val
+                                              break
         else:
-             print("Could not find 'Team Name' header in AutoTeamSummaries.")
+             print("Could not find 'RANKING' header in AutoTeamSummaries.")
              
         updated_sheets['AutoTeamSummaries'] = summary_df
 
